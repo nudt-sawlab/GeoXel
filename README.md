@@ -2,7 +2,7 @@
 
 **Geographic Per-pixel 3D Mapping from Aerial Video in the Wild**
 
-[Paper](https://openreview.net/forum?id=XjyM9If1Tm#discussion) · [Project Page](https://nudt-sawlab.github.io/geoxel/) · [Code](https://github.com/nudt-sawlab/geoxel)
+[Paper](https://openreview.net/forum?id=XjyM9If1Tm#discussion) · [Project Page](https://nudt-sawlab.github.io/GeoXel/) · [Code](https://github.com/nudt-sawlab/geoxel)
 
 ![GeoXel overview and AMtown trajectory comparison](assets/teaser.png)
 
