@@ -25,12 +25,6 @@ bash scripts/eval_syncity6.sh
 bash scripts/eval_uavd4l.sh
 ```
 
-The SynCity-6 entry selects only AirZoo variants with the exact `@0@` pitch
-field. UAVD4L uses the seven Feicuiwan 1 fps simulation sequences. Append
-`--dry-run` to list selected inputs without loading weights. Each run writes
-per-sequence trajectories and errors, plus `summary.csv` and `summary.json`
-under a fresh directory in `outputs/`.
-
 ## Repository Structure
 
 ```text
@@ -216,7 +210,7 @@ and the notices in the source tree for attribution.
 
 If this repository helps your research, please cite the accompanying paper,
 *GeoXel: Geographic Per-pixel 3D Mapping from Aerial Video in the Wild*.
-View the [paper and discussion on OpenReview](https://openreview.net/forum?id=XjyM9If1Tm#discussion).
+View the [site](https://openreview.net/forum?id=XjyM9If1Tm#discussion).
 Software citation metadata is provided in [`CITATION.cff`](CITATION.cff).
 
 ## License
