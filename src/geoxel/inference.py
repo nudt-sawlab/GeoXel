@@ -27,7 +27,8 @@ def load_image_sequence(image_dir: str | Path, *, stride: int = 1, max_frames: i
         raise ValueError(f"no supported images found in {root}")
     frames = []
     for path in paths:
-        image = load_and_preprocess_images([str(path)], mode=mode)[0]
+        # GeoV3 adds the sequence dimension to each [1, 3, H, W] frame.
+        image = load_and_preprocess_images([str(path)], mode=mode)
         frames.append({"img": image})
     return frames, [str(p) for p in paths]
 
@@ -59,6 +60,7 @@ def run_geoxel(
     *,
     device: str | torch.device = "cuda",
     anchor_enu=(0.0, 0.0, 0.0),
+    intrinsics=None,
     segment_length: int = 32,
     overlap: int = 8,
     anchor_stride: int = 4,
@@ -67,7 +69,7 @@ def run_geoxel(
     use_roma: bool = True,
     save_vis_dir: Optional[str | Path] = None,
 ):
-    """Run the paper's GeoXel segment/TTT/PGO pipeline."""
+    """Run GeoXel on a single image sequence with optional shared intrinsics."""
     from streamvggt.geo_v3 import GeoV3Config
     from streamvggt.utils.dom_matching import load_roma
     device = torch.device(device)
@@ -75,6 +77,11 @@ def run_geoxel(
     frames = [{**frame, "img": frame["img"].to(device)} for frame in frames]
     anchor = torch.tensor(anchor_enu, dtype=torch.float32, device=device)
     roma_model = load_roma(device=str(device)) if use_roma else None
+    metadata = {}
+    if intrinsics is not None:
+        fx, fy, cx, cy = map(float, intrinsics)
+        camera = {"fx": fx, "fy": fy, "cx": cx, "cy": cy}
+        metadata["camera_fov_by_path"] = {str(path): camera for path in image_paths}
 
     cfg = GeoV3Config(
         segment_length=int(segment_length),
@@ -84,6 +91,12 @@ def run_geoxel(
         geo_ttt_v2_kv_lr=float(ttt_lr),
         ttt_layers=[17, 23],
         geo_target_mode="dom_points",
+        # Fit the initial model-to-ENU transform from the map correspondences.
+        dom_point_bootstrap_enable=True,
+        # Without either mask, use geometrically verified matches directly.
+        semantic_masks_enable=(
+            maps.geo_elev.bld_data is not None or maps.geo_elev.road_data is not None
+        ),
     )
     output = model.inference_with_geo_v3(
         frames=frames,
@@ -100,6 +113,7 @@ def run_geoxel(
         roma_model=roma_model,
         save_vis_dir=str(save_vis_dir) if save_vis_dir else None,
         geo_v3_config=cfg,
+        geo_v3_metadata=metadata,
         dtype=torch.bfloat16 if device.type == "cuda" else torch.float32,
     )
     return output

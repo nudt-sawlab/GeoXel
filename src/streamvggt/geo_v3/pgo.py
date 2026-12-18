@@ -23,6 +23,7 @@ import numpy as np
 import torch
 from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
+from scipy.spatial.transform import Rotation
 
 from .canonicalization import LocalModelTransform
 from .state import GlobalChainState, SegmentSummary
@@ -48,19 +49,14 @@ def _rodrigues(omega: np.ndarray) -> np.ndarray:
 
 
 def _log_so3(R: np.ndarray) -> np.ndarray:
-    """SO(3) 对数映射：3×3 旋转矩阵 → so(3) 的 3 维向量（_rodrigues 的逆）。
+    """Convert SO(3) to a rotation vector, including rotations near pi.
 
-    由迹得到转角 theta=arccos((tr(R)-1)/2)，由反对称部分得到转轴方向。
-    theta 近 0 时返回零向量。结果满足 ||.|| <= pi（真正的测地距离）。
+    The antisymmetric-part / sin(theta) formula loses its axis at a half turn.
+    Nadir ENU camera rotations can be exactly pi, so that formula changes a
+    valid initial transform before PGO even starts. SciPy uses a stable
+    quaternion conversion at both zero and pi.
     """
-    tr = float(np.trace(R))
-    cos_theta = np.clip((tr - 1.0) * 0.5, -1.0, 1.0)   # 数值裁剪，防 arccos 越界
-    theta = float(np.arccos(cos_theta))
-    if theta < 1e-8:
-        return np.zeros(3, dtype=np.float64)
-    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]],
-                 dtype=np.float64)
-    return w * (theta / (2.0 * np.sin(theta)))
+    return Rotation.from_matrix(np.asarray(R, dtype=np.float64)).as_rotvec()
 
 
 def _pack_sim3(R: np.ndarray, t: np.ndarray, s: float) -> np.ndarray:
@@ -987,6 +983,10 @@ def refine_transforms_with_pgo(
         "num_fixed_map_xy_segments": len(fixed_map_segments),
         "num_free_parameters": int(free_parameter_mask.sum()),
         "iterations": int(result.nfev),
+        "solve_success": bool(result.success),
+        "solve_status": int(result.status),
+        "solve_message": str(result.message),
+        "solve_optimality": float(result.optimality),
         "max_nfev": int(max_nfev),
         "point_residual_pre": point_residual_pre,
         "point_residual_post": point_residual_post,

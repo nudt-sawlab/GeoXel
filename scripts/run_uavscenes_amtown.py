@@ -18,25 +18,9 @@ import torch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
+from geoxel.benchmark_data import select_uavscenes_frames as _select_frames
 from geoxel.geo import geodetic_to_enu, load_geospatial_maps
 from geoxel.inference import load_checkpoint
-
-
-def _parse_pose_file(path: Path):
-    rows = []
-    with path.open("r", encoding="utf-8") as stream:
-        for line_number, line in enumerate(stream, start=1):
-            fields = line.split()
-            if len(fields) < 7:
-                continue
-            try:
-                lon, lat, alt = (float(value) for value in fields[1:4])
-            except ValueError as exc:
-                raise ValueError(f"invalid GPS values at {path}:{line_number}") from exc
-            rows.append({"image": fields[0], "lon": lon, "lat": lat, "alt": alt})
-    if not rows:
-        raise ValueError(f"no pose rows found in {path}")
-    return rows
 
 
 def _parse_ttt_layers(value: str):
@@ -72,27 +56,6 @@ def _load_preprocessed_image(load_fn, path: Path, retries: int = 6):
                 flush=True,
             )
             time.sleep(delay)
-
-
-def _select_frames(cam_dir: Path, pose_path: Path, start_frame: int, stride: int, num_frames: int):
-    if not cam_dir.is_dir():
-        raise FileNotFoundError(f"camera image directory not found: {cam_dir}")
-    rows = _parse_pose_file(pose_path)
-    available = {path.name for path in cam_dir.iterdir() if path.is_file()}
-    rows = [row for row in rows if row["image"] in available]
-    if not rows:
-        raise ValueError(f"no pose-listed images found in {cam_dir}")
-    if start_frame < 0 or stride < 1 or num_frames < 0:
-        raise ValueError("start-frame and num-frames must be >= 0; stride must be >= 1")
-
-    rows = rows[start_frame::stride]
-    if num_frames > 0:
-        rows = rows[:num_frames]
-    if not rows:
-        raise ValueError(
-            f"no frames selected (start_frame={start_frame}, stride={stride}, cam_dir={cam_dir})"
-        )
-    return [cam_dir / row["image"] for row in rows], rows
 
 
 def _evaluate_trajectory(trajectory: np.ndarray, selected_rows, origin):

@@ -322,6 +322,11 @@ class GeoV3Config:
     pnp_camera_z_skip_dem_edges: bool = True       # 是否跳过 DEM 边
     camera_z_diagnostic_enable: bool = True        # 相机 Z 诊断开关
 
+    # Retain post-TTT geometry for the optional calibrated mapping pass before
+    # global PGO. Dense axial depths are kept separately from sparse replay.
+    collect_calibrated_map: bool = False
+    export_calibrated_depth: bool = False
+
     # === TTT 速度旋钮 ===
     # TTT 对照只改变被优化的变量；地图观测、GeoV3 loss、步数及下游 PGO 共用。
     # token: 优化指定 DPT token 叶子；lora: 每段零初始化并优化 aggregator LoRA。

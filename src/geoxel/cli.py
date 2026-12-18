@@ -27,6 +27,10 @@ def build_parser():
     p.add_argument("--dem", required=True, help="DEM GeoTIFF")
     p.add_argument("--checkpoint", required=True, help="local StreamVGGT checkpoint")
     p.add_argument("--origin-lon-lat-alt", type=_triple, required=True, metavar="LON,LAT,ALT")
+    p.add_argument(
+        "--intrinsics", type=float, nargs=4, metavar=("FX", "FY", "CX", "CY"),
+        help="Shared pinhole intrinsics in pixels at the input frame resolution",
+    )
     p.add_argument("--anchor-enu", type=_triple, default=(0.0, 0.0, 0.0), metavar="E,N,U")
     p.add_argument("--building-mask", default=None)
     p.add_argument("--road-mask", default=None)
@@ -44,7 +48,12 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.intrinsics is not None and (
+        not np.isfinite(args.intrinsics).all() or min(args.intrinsics[:2]) <= 0
+    ):
+        parser.error("--intrinsics requires finite values and positive focal lengths")
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
@@ -60,6 +69,7 @@ def main(argv=None):
     checkpoint_info = load_checkpoint(model, args.checkpoint, device)
     result = run_geoxel(
         model, frames, paths, maps, device=device, anchor_enu=args.anchor_enu,
+        intrinsics=args.intrinsics,
         segment_length=args.segment_length, overlap=args.overlap,
         anchor_stride=args.anchor_stride, ttt_steps=args.ttt_steps, ttt_lr=args.ttt_lr,
         use_roma=not args.disable_roma, save_vis_dir=out / "matches",
@@ -72,6 +82,7 @@ def main(argv=None):
         "checkpoint_load": checkpoint_info,
         "origin_lon_lat_alt": list(args.origin_lon_lat_alt),
         "anchor_enu": list(args.anchor_enu),
+        "intrinsics": args.intrinsics,
         "segment_length": args.segment_length,
         "overlap": args.overlap,
         "anchor_stride": args.anchor_stride,

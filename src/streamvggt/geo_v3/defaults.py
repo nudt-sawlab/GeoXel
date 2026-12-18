@@ -8436,6 +8436,9 @@ def default_segment_infer_fn(
         _PTS3D_FRAME_STRIDE = 4    # collect pts3d every N frames (keep memory low)
         _PTS3D_MAX_PER_FRAME = 256  # max points sampled per frame
         _export_full_pts3d = bool(getattr(config, "export_full_pts3d", False))
+        _collect_calibrated_map = bool(getattr(config, "collect_calibrated_map", False))
+        _calibrated_frames = []
+        _calibrated_depths = []
         post_ttt_centers = []
         post_ttt_ray_dirs_model: List[torch.Tensor] = []
         _pts3d_model_list = []  # model-space pts3d chunks for footprint vis
@@ -8534,6 +8537,14 @@ def default_segment_infer_fn(
                 camera_kv_prefix=_slice_camera_kv_prefix(_frozen_camera_kv_full, _fi, len(per_frame_all_tokens)),
             )
             _post_pts3d_cache[_fi] = _pts3d_fi.detach().float()
+            if _collect_calibrated_map:
+                from .calibrated_observations import capture_frame_geometry
+                _geometry, _depth = capture_frame_geometry(
+                    segment_input, _fi, _pose_post, _post_pts3d_cache[_fi], geo_obs.get(_fi),
+                    export_depth=bool(getattr(config, "export_calibrated_depth", False)))
+                _calibrated_frames.append(_geometry)
+                if _depth is not None:
+                    _calibrated_depths.append(_depth)
             if getattr(config, "pointmap_consistency", "off") == "joint":
                 per_frame_pose[_fi] = _pose_post.detach().float()
             _mc = pose_enc_to_camera_centers(_pose_post)
@@ -9887,4 +9898,8 @@ def default_segment_infer_fn(
         _end_pred_pitch_deg = None
 
     diagnostics: Dict[str, Any] = {"segment_id": segment_input.segment_id, "start_frame": segment_input.start_frame, "end_frame": segment_input.end_frame, "num_frames": num_frames, "map_observation_stats": map_observation_stats, "bootstrap_quality": bootstrap_quality_diag, **propagation_diag, **canonical_diag, **loss_diag, "last_pose": per_frame_pose[-1].detach().cpu().numpy(), "boundary_start_pose": per_frame_pose[0].detach().cpu().numpy(), "boundary_end_pose": per_frame_pose[-1].detach().cpu().numpy(), "boundary_start_enu": world_enu_final[0].detach().cpu().numpy(), "boundary_end_enu": world_enu_final[_boundary_idx].detach().cpu().numpy(), "post_ttt_overlap_m0": post_ttt_overlap_m0, "pts3d_enu_sampled": pts3d_enu_sampled, "pts3d_enu_full": pts3d_enu_full, "pts3d_model_full": pts3d_model_full, "pts3d_conf_full": pts3d_conf_full, "pts3d_frame_indices": pts3d_frame_indices, "visual_ground_points_model_by_frame": _visual_ground_points_model_by_frame, "visual_ground_dem_z_by_frame": _visual_ground_dem_z_by_frame, "visual_ground_source_by_frame": _visual_ground_source_by_frame, "per_frame_R_c2w_model": per_frame_R_c2w_model_np, "transform_R": transform.R.detach().cpu().float().numpy().astype(np.float32), "overlap_dom_targets_enu": overlap_dom_targets_enu, "road_pts_model": road_pts_model_pgo, "road_dem_z_enu": road_dem_z_pgo, "dem_z_sample_source": dem_z_sample_source, "dem_z_direct_stats": _dem_z_stats, "camera_z_pts_model": camera_z_pts_model_pgo, "camera_z_target_enu": camera_z_target_pgo, "camera_z_sample_source": camera_z_sample_source, "camera_z_correct_stats": _cam_z_stats, "dom_pts_model": dom_pts_model_pgo, "dom_pts_enu": dom_pts_enu_pgo, "dom_point_edge_stats": dom_point_edge_stats, "dom_point_camera_targets_enu": dom_point_camera_targets_enu, "dom_point_camera_stats": dom_point_camera_stats, "ground_ray_centers_model": ground_ray_centers_model_pgo, "ground_ray_dirs_model": ground_ray_dirs_model_pgo, "ground_ray_targets_enu": ground_ray_targets_enu_pgo, "ground_ray_edge_stats": ground_ray_edge_stats, "point_ttt_stats": point_ttt_stats, "point_srt_stats": point_srt_stats, "phase_timing_s": dict(_phase_timing_s), "end_pred_pitch_deg": _end_pred_pitch_deg}
+    if _collect_calibrated_map:
+        diagnostics["calibrated_frames"] = _calibrated_frames
+        if _calibrated_depths:
+            diagnostics["calibrated_depths_model"] = _calibrated_depths
     return SegmentOutput(trajectory_global=world_enu_final.detach().cpu().numpy(), trajectory_local=model_final.detach().cpu().numpy(), diagnostics=diagnostics, transform=transform, submap_state=submap_state, geo_cache=geo_cache)

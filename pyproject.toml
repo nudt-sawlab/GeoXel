@@ -22,8 +22,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-maps = ["rasterio>=1.3", "pyproj>=3.6", "affine>=2.4", "romatch"]
-full = ["rasterio>=1.3", "pyproj>=3.6", "affine>=2.4", "romatch", "hydra-core", "accelerate", "tensorboard", "open3d", "viser", "gradio"]
+maps = ["rasterio>=1.3", "pyproj>=3.6", "affine>=2.4", "romatch", "requests>=2", "shapely>=1.8"]
+full = ["rasterio>=1.3", "pyproj>=3.6", "affine>=2.4", "romatch", "requests>=2", "shapely>=1.8", "hydra-core", "accelerate", "tensorboard", "open3d", "viser", "gradio"]
 
 [project.scripts]
 geoxel = "geoxel.cli:main"

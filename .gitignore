@@ -11,6 +11,8 @@ checkpoints/
 ckpt/
 weights/
 data/
+/datasets/*
+!/datasets/README.md
 outputs/
 eval_results/
 *.pt
@@ -24,3 +26,10 @@ eval_results/
 *.tiff
 *.log
 .DS_Store
+
+# Local scripts for reproducing earlier experiments
+/scripts/run_uavscenes_other3.sh
+/scripts/run_airzoo_pitch0.sh
+/scripts/run_airzoo_pitch0.py
+/scripts/run_airzoo_variant.py
+/scripts/run_airzoo_brazil_z_check.sh
