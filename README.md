@@ -38,7 +38,6 @@ scripts/run_uavscenes_amtown.sh  UAVScenes AMtown entry point
 scripts/run_uavscenes_amtown.py  UAVScenes runner and evaluation
 scripts/run_geoxel.py           Image-directory command-line entry point
 scripts/preprocess_drone_scene.py  Geographic map preparation for a new flight
-tests/                          Public helper tests
 ```
 
 ## Environment
