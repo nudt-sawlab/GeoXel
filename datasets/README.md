@@ -186,9 +186,9 @@ files after each sequence.
 | `<sequence>/metadata.json` | Selected frames, calibration diagnostics, solver settings and stage metrics |
 | `<sequence>/trajectory_enu.npy`, `gps_enu.npy` | Predicted and reference positions in ENU metres |
 | `<sequence>/per_frame_errors.csv` | Aligned positions, 3D and horizontal distances, signed vertical errors |
-| `<sequence>/calibrated_map.npz` | Camera centers, rotations, intrinsics, observation masks and sparse ENU points when calibration succeeds |
-| `<sequence>/depth_m.npy` | Optional axial depths at network resolution when calibration succeeds |
-| `<sequence>/pgo_bundle.npz` | Optional sparse inputs for CPU replay |
+| `<sequence>/calibrated_map.npz` | Camera centers, rotations, intrinsics, observation masks and sparse ENU points when every segment is calibrated |
+| `<sequence>/depth_m.npy` | Optional axial depths at network resolution when every segment is calibrated |
+| `<sequence>/pgo_bundle.npz` | Optional sparse inputs for CPU replay, including any auxiliary camera track used for recovery |
 
 For SynCity-6, `<sequence>` includes the full region/sequence/variant path.
 `sequence_mean` averages the RMSE of each completed sequence equally.
@@ -198,8 +198,30 @@ failed and pending runs. A missing input appears as `skipped`. Inference
 errors appear as `failed` and the script returns a nonzero code after
 processing the remaining sequences.
 
-Check `calibration_applied` and `calibration_reason` alongside the metrics.
-If any segment lacks enough map observations, the whole sequence falls
-back to the original graph. The resulting trajectory remains in the
-aggregate and the calibrated geometry files are omitted. The frontend
-`fallback_count` and global solver's `pgo_success` are separate diagnostics.
+### Interpreting calibration status
+
+Check `calibration_reason`, `calibration_supported_segments` and
+`camera_recovered_segments` alongside trajectory error. The frontend
+`fallback_count` and the global solver's `pgo_success` describe separate stages.
+All completed trajectories contribute to the aggregate.
+
+| `calibration_reason` | Interpretation |
+| --- | --- |
+| `ok` | All segments passed the pose and depth checks. Only this case enables calibrated geometry export. |
+| `partial_map_support` | SynCity-6 kept the supported segments. Other segments use camera estimates only. |
+| `camera_only_recovery` | No segment passed both checks. Image and map registration recovered camera positions for at least one segment. |
+| `insufficient_map_support` | The solver used the original graph for the sequence. |
+
+For SynCity-6, short gaps use overlapping cameras and available map poses.
+If at least four consecutive segments lack support, the evaluator also
+tries optical flow and DOM registration on nadir keyframes. It uses the
+result only in unsupported segments with sufficient coverage. Weak texture,
+poor registration or missing map data can still leave drift. Use
+`--no-nadir-recovery` to disable this extra pass while retaining partial
+calibration. See the [AirZoo diagnostics](../scripts/README_airzoo_z.md)
+for replay instructions. UAVScenes and UAVD4L retain the original graph
+when any segment lacks sufficient support.
+
+`calibration_applied` indicates whether the solver used at least one
+segment with calibrated poses and depths. `calibration_fully_applied`
+requires all segments to pass. Camera recovery alone leaves both false.

@@ -7,13 +7,13 @@ same final Sim(3) maps all three to ENU.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 from .calibrated_ray import (estimate_focal_scale, estimate_pointmap_depth_scale,
                              solve_calibrated_map_pose, unproject_depth)
-from .state import GlobalChainState, SegmentSummary
 
 
 def _sim3(transform):
@@ -41,7 +41,8 @@ def _depth(frame, mask):
 
 def _solve_poses(chain, origin, focal_scale):
     # Overlap deduplication follows assemble_trajectory, which keeps the later
-    # segment. Each RGB frame contributes at most one map pose.
+    # segment. Keep every occurrence while solving, however, so a rejected
+    # later-segment candidate cannot hide a valid candidate from the overlap.
     candidates = {}
     for summary in chain.summaries:
         r, scale, t = _sim3(summary.transform)
@@ -59,20 +60,29 @@ def _solve_poses(chain, origin, focal_scale):
             if g == 0:
                 prior = origin
                 rotation = frame.get("first_rotation_enu", rotation)
-            candidates[g] = (frame, prior, rotation)
+            candidates.setdefault(g, []).append((summary.segment_id, frame, prior, rotation))
 
     solved, rejected = {}, Counter()
-    for g, (frame, prior, rotation) in candidates.items():
-        fit = _fit_mask(frame)
-        k = _camera_matrix(frame["intrinsic"], focal_scale)
-        pose = solve_calibrated_map_pose(frame["frame_pixels"][fit], frame["points_enu"][fit],
-                                         k, prior, rotation)
-        if pose["accepted"]:
-            if g == 0:
-                pose["center_enu"] = origin.copy()
-                pose["rotation_c2w_enu"] = rotation.copy()
-            solved[g] = pose
+    for g, occurrences in candidates.items():
+        # The last occurrence matches assemble_trajectory ownership. Earlier
+        # occurrences are fallbacks for a failed map registration at that frame.
+        failed = set()
+        for sid, frame, prior, rotation in reversed(occurrences):
+            fit = _fit_mask(frame)
+            k = _camera_matrix(frame["intrinsic"], focal_scale)
+            pose = solve_calibrated_map_pose(
+                frame["frame_pixels"][fit], frame["points_enu"][fit],
+                k, prior, rotation)
+            if pose["accepted"]:
+                if g == 0:
+                    pose["center_enu"] = origin.copy()
+                    pose["rotation_c2w_enu"] = rotation.copy()
+                pose["rejected_segments"] = failed
+                solved[g] = pose
+                break
+            failed.add(sid)
         else:
+            # Count rejected RGB frames, not failed overlap attempts.
             rejected[pose["reason"]] += 1
     return solved, rejected
 
@@ -91,7 +101,9 @@ def _interpolate_segment(summary, solved, max_gap):
             continue
         c, rot = pose["center_enu"], pose["rotation_c2w_enu"]
         observations[i] = c, rot
-        if "points_enu" not in frame:
+        # An earlier overlap can supply this camera, but do not rebuild
+        # point constraints from its rejected later correspondence set.
+        if "points_enu" not in frame or summary.segment_id in pose["rejected_segments"]:
             continue
         fit = _fit_mask(frame)
         road = frame.get("is_road")
@@ -104,9 +116,23 @@ def _interpolate_segment(summary, solved, max_gap):
 
     knots = np.array(list(observations), dtype=int)
     depth_knots = np.array(list(factors), dtype=int)
-    if (len(depth_knots) < min(2, len(frames)) or depth_knots[0] > max_gap
-            or indices[-1] - depth_knots[-1] > max_gap or np.any(np.diff(depth_knots) > max_gap)):
+
+    def largest_gap(values):
+        if len(values):
+            return int(np.diff(np.r_[0, values, indices[-1]]).max())
         return None
+
+    # Depth knots are a subset of the pose knots. Keep the original coverage
+    # limit even for partial calibration and report which data were missing.
+    required = min(2, len(frames))
+    for name, values in (("pose", knots), ("depth", depth_knots)):
+        if len(values) < required or largest_gap(values) > max_gap:
+            reason = "too_few_observations" if len(values) < required else "observation_gap_exceeds_limit"
+            return None, {
+                "reason": f"{name}_{reason}",
+                "pose_observations": len(knots), "depth_observations": len(depth_knots),
+                "max_pose_gap": largest_gap(knots), "max_depth_gap": largest_gap(depth_knots),
+            }
     delta = np.stack([v[0] for v in observations.values()]) - centers[knots]
     centers += np.column_stack([np.interp(indices, knots, column) for column in delta.T])
     dr = np.stack([v[1] for v in observations.values()]) @ rotations[knots].transpose(0, 2, 1)
@@ -116,7 +142,7 @@ def _interpolate_segment(summary, solved, max_gap):
         corrections = Slerp(knots, Rotation.from_matrix(dr))(np.clip(indices, knots[0], knots[-1]))
         rotations = corrections.as_matrix() @ rotations
     factors = np.exp(np.interp(indices, depth_knots, np.log(list(factors.values()))))
-    return centers, rotations, factors, knots, depth_knots
+    return (centers, rotations, factors, knots, depth_knots), None
 
 
 def _segment_constraints(summary, geometry, focal_scale):
@@ -142,7 +168,8 @@ def _segment_constraints(summary, geometry, focal_scale):
         models.append((points[keep] - t) @ r / scale)
         targets.append(f["points_enu"][used][keep])
     models, targets = np.concatenate(models), np.concatenate(targets)
-    meta = {
+    meta = _without_raw_edges(summary)
+    meta.update({
         "dom_point_camera_targets_enu": {int(i): centers[i].copy() for i in knots},
         "dom_pts_model": models, "dom_pts_enu": targets,
         "road_pts_model": models, "road_dem_z_enu": targets[:, 2],
@@ -151,20 +178,107 @@ def _segment_constraints(summary, geometry, focal_scale):
         "observed_pose": np.isin(np.arange(len(frames)), knots),
         "observed_depth": np.isin(np.arange(len(frames)), depth_knots),
         "map_registration_accepted": True,
-    }
-    return SegmentSummary(segment_id=summary.segment_id, start_frame=summary.start_frame,
-                          end_frame=summary.end_frame, last_frame_idx=summary.last_frame_idx,
-                          transform=summary.transform, trajectory_local=local, metadata=meta)
+    })
+    return _with_centers(summary, local, centers, meta)
 
 
-def prepare_calibrated_chain(chain, origin_enu, *, refine_focal=True, max_gap=12):
+def _without_raw_edges(summary):
+    # Raw pointmap depth and crop-derived camera height are in the old
+    # geometry. Even one such DEM edge can overpower the overlap constraints.
+    meta = dict(summary.metadata)
+    for key in ("road_pts_model", "road_dem_z_enu", "camera_z_pts_model", "camera_z_target_enu",
+                "dom_pts_model", "dom_pts_enu", "dom_point_camera_targets_enu",
+                "ground_ray_centers_model", "ground_ray_dirs_model", "ground_ray_targets_enu",
+                "calibrated_frames", "calibrated_depths_model"):
+        meta.pop(key, None)
+    return meta
+
+
+def _with_centers(summary, local, centers, meta):
+    return replace(summary, trajectory_local=local, trajectory_global=centers.astype(np.float32),
+                   last_enu=centers[-1].copy(), boundary_start_enu=centers[0].copy(),
+                   boundary_end_enu=centers[-1].copy(), overlap_dom_targets_enu=None, metadata=meta)
+
+
+def _repair_height_spikes(centers, shared):
+    """Remove isolated vertical reversals in an unsupported camera submap."""
+    if len(centers) < 5:
+        return []
+    dz = np.diff(centers[:, 2])
+    # Require two large steps of opposite sign and comparable magnitude.
+    # A climb, a descent or a single step across a frame gap is preserved.
+    threshold = 8 * max(1., np.median(np.abs(dz)))
+    smaller = np.minimum(np.abs(dz[:-1]), np.abs(dz[1:]))
+    spikes = np.flatnonzero((dz[:-1] * dz[1:] < 0) & (smaller > threshold)
+                            & (np.abs(dz[:-1] + dz[1:]) < smaller)) + 1
+    isolated = [int(i) for i in spikes if i - 1 not in spikes and i + 1 not in spikes]
+    for i in isolated:
+        centers[i, 2] = (shared[i][2] if i in shared
+                         else (centers[i - 1, 2] + centers[i + 1, 2]) / 2)
+    return isolated
+
+
+def _bridge_gaps(summaries, missing, poses, origin, recovery):
+    """Align uncalibrated submaps via shared cameras, without fabricating depth."""
+    known = {}
+    for s in summaries:
+        if s.segment_id not in missing:
+            known.update(enumerate(s.trajectory_global, s.start_frame))
+    known[0] = origin
+    recovered, repaired = [], set()
+    for index, s in enumerate(summaries):
+        if s.segment_id not in missing:
+            continue
+        r, scale, t = _sim3(s.transform)
+        centers = scale * (s.trajectory_local @ r.T) + t
+        start = s.start_frame
+        frames = range(start, start + len(centers))
+        if recovery is not None and np.isfinite(recovery[frames]).all():
+            # The auxiliary track is camera-only. Prefer calibrated overlap
+            # frames, including where the later segment owns the output.
+            centers = recovery[frames].copy()
+            for i, g in enumerate(frames):
+                if g in known:
+                    centers[i] = known[g]
+            targets = dict(enumerate(centers))
+            recovered.append(int(s.segment_id))
+        else:
+            targets = {g - start: poses[g]["center_enu"] for g in frames if g in poses}
+            shared = {g - start: known[g] for g in frames if g in known}
+            shared.update(targets)
+            if not shared:
+                # No overlap and no anchors: leave disconnected submaps intact.
+                continue
+            # Fit translation to the overlap. Where valid camera fixes are
+            # available without depth, keep them as independent pose anchors.
+            centers += np.median([xyz - centers[i] for i, xyz in shared.items()], axis=0)
+            if start == 0:
+                centers += origin - centers[0]
+            repaired.update(start + i for i in _repair_height_spikes(centers, shared))
+        meta = _without_raw_edges(s)
+        meta["dom_point_camera_targets_enu"] = targets
+        local = ((centers - t) @ r / scale).astype(np.float32)
+        summaries[index] = _with_centers(s, local, centers, meta)
+        for g, c in zip(frames, centers):
+            known.setdefault(g, c)
+    return recovered, sorted(repaired)
+
+
+def prepare_calibrated_chain(chain, origin_enu, *, refine_focal=True, max_gap=12,
+                             allow_partial=True, recover=None):
     """Build the pre-PGO chain from measured landmarks, without any reference track.
 
-    Unsupported coverage leaves the input graph intact. This prevents a long
-    unsupported interval from being assigned a spurious height or depth scale.
+    Each segment is corrected only when both pose and depth observations cover
+    it within ``max_gap``. Camera-only fallback never enables pointmap export.
+    An optional recovery callback supplies nadir camera positions for long gaps.
     """
-    if not chain.summaries or any(len(s.metadata.get("calibrated_frames", [])) != len(s.trajectory_local)
-                                  for s in chain.summaries):
+    if max_gap < 0:
+        raise ValueError("max_gap must be non-negative")
+    max_gap = int(max_gap)
+    if not chain.summaries or any(
+            s.trajectory_local is None or not len(s.trajectory_local)
+            or len(s.metadata.get("calibrated_frames", [])) != len(s.trajectory_local)
+            for s in chain.summaries):
         raise ValueError("Missing synchronized calibration data. Save a new AirZoo PGO bundle.")
     origin = np.asarray(origin_enu, dtype=float).reshape(3)
     first = chain.summaries[0].metadata["calibrated_frames"][0]
@@ -176,28 +290,56 @@ def prepare_calibrated_chain(chain, origin_enu, *, refine_focal=True, max_gap=12
     poses, rejected = _solve_poses(chain, origin, factor)
     stats = {"applied": False, "focal_scale": factor, "refine_focal": bool(refine_focal),
              "max_gap": max_gap, "observed_frames": len(poses), "rejected": dict(rejected),
-             "unsupported_segments": []}
-    corrected = GlobalChainState()
+             "total_segments": len(chain.summaries), "calibrated_segments": 0,
+             "unsupported_segments": [], "unsupported_segment_details": []}
+    summaries = []
+    calibrated_depth_scales = []
     for s in chain.summaries:
-        geometry = _interpolate_segment(s, poses, max_gap)
+        geometry, failure = _interpolate_segment(s, poses, max_gap)
         if geometry is None:
             stats["unsupported_segments"].append(int(s.segment_id))
-            continue
-        new = _segment_constraints(s, geometry, factor)
-        corrected.summaries.append(new)
-        corrected.trajectories.append(new.trajectory_local)
-        corrected.transforms.append(new.transform)
+            stats["unsupported_segment_details"].append({"segment_id": int(s.segment_id), **failure})
+            summaries.append(s)
+        else:
+            new = _segment_constraints(s, geometry, factor)
+            summaries.append(new)
+            calibrated_depth_scales.append(new.metadata["calibrated_depth_scale"])
 
-    if stats["unsupported_segments"]:
+    missing = set(stats["unsupported_segments"])
+    stats["calibrated_segments"] = len(calibrated_depth_scales)
+    stats["fully_applied"] = not missing
+    if missing and not allow_partial:
         stats["reason"] = "insufficient_map_support"
         return chain, stats
-    stats["applied"] = True
-    stats["reason"] = "ok"
+    stats["applied"] = bool(calibrated_depth_scales)
+    stats["reason"] = ("ok" if not missing else "partial_map_support" if stats["applied"]
+                       else "insufficient_map_support")
+    track = None
+    if missing and recover is not None:
+        track, info = recover(stats["unsupported_segments"])
+        stats["nadir_recovery"] = info
+        if track is not None:
+            count = max(s.start_frame + len(s.trajectory_local) for s in summaries)
+            if track.shape != (count, 3):
+                raise ValueError("Nadir track must match the input camera sequence")
+    if not stats["applied"] and track is None:
+        return chain, stats
+    if missing:
+        recovered, repaired = _bridge_gaps(summaries, missing, poses, origin, track)
+        stats["recovered_segments"] = recovered
+        if not stats["applied"] and not recovered:
+            return chain, stats
+        stats["repaired_height_indices"] = repaired
+    corrected = replace(chain, summaries=summaries, trajectories=[s.trajectory_local for s in summaries],
+                        transforms=[s.transform for s in summaries])
+    if not stats["applied"]:
+        stats["reason"] = "camera_only_recovery"
+        return corrected, stats
     stats["pose_median_reprojection_px"] = float(np.median(
         [v["reprojection_median_px"] for v in poses.values()]))
     stats["min_height_information"] = min(v["ray_height_information"] for v in poses.values())
     stats["depth_scale_p05_median_p95"] = np.quantile(
-        np.concatenate([s.metadata["calibrated_depth_scale"] for s in corrected.summaries]),
+        np.concatenate(calibrated_depth_scales),
         [.05, .5, .95]).tolist()
     return corrected, stats
 

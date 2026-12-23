@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gt", type=Path, help="optional evaluation only; never passed to PGO")
+    parser.add_argument("--no-nadir-recovery", action="store_true",
+                        help="ignore the saved camera recovery track and use segment overlap only")
     for name in ("fix-rotation", "fix-scale", "fix-map-xy", "calibrated-map",
                  "refine-focal", "vertical-scale-propagation", "pgo"):
         parser.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None)
@@ -79,9 +81,15 @@ def main():
     if len(frame_ids) != count:
         parser.error("Frame IDs do not match the bundle's frame count")
     frontend = assemble_trajectory(chain, chain.transforms, count)
+
+    def recover(_missing):
+        return extra.get("nadir_track"), extra["nadir_info"]
+
     before, after, final, report = reconstruct_airzoo(
         chain, frame_ids, origin, cfg, args.output_dir, calibrated_map=calibrated,
-        refine_focal=refine_focal, run_pgo=run_pgo, vertical_scale=vertical)
+        refine_focal=refine_focal, run_pgo=run_pgo, vertical_scale=vertical,
+        allow_partial=extra.get("allow_partial", True),
+        recover=recover if "nadir_info" in extra and not args.no_nadir_recovery else None)
     report.update(bundle=str(args.bundle.resolve()), num_frames=count,
                   frame_ids=frame_ids, post_pgo=run_pgo,
                   fallback_count=extra.get("fallback_count"))

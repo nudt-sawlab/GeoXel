@@ -181,22 +181,50 @@ def run_sequence(model, device, dtype, roma_model, data: SequenceData, output_di
             w_camera_agl=args.pgo_camera_agl_weight,
             w_overlap_dom_z=args.pgo_dom_z_weight,
         )
-        if args.save_pgo_bundle:
-            from geoxel.postprocess_io import save_pgo_bundle
-            save_pgo_bundle(output_dir / "pgo_bundle.npz", chain, {
-                "num_frames": len(rows), "origin_enu": [0.0, 0.0, 0.0],
-                "frame_ids": frame_ids, "calibrated_map": args.calibrated_map,
-                "refine_focal": args.refine_focal, "run_pgo": not args.no_post_pgo,
-                "vertical_scale_propagation": args.vertical_scale_propagation,
-                "fallback_count": chain.fallback_count,
-                "pgo_config": asdict(pgo_cfg), "geo_v3_config": asdict(cfg),
-                "origin_lon_lat_alt": list(origin), "variant": data.variant,
-            })
-            print(f"[PGOReplay] saved: {output_dir / 'pgo_bundle.npz'}", flush=True)
-        trajectory_before, trajectory_after_pgo, trajectory, report = reconstruct_airzoo(
-            chain, frame_ids, np.zeros(3), pgo_cfg, output_dir,
-            calibrated_map=args.calibrated_map, refine_focal=args.refine_focal,
-            run_pgo=not args.no_post_pgo, vertical_scale=args.vertical_scale_propagation)
+        allow_partial = data.dataset == "AirZoo synthetic"
+        recovery = {"allow_partial": allow_partial}
+
+        def recover(missing):
+            # Short holes are handled by the submap overlap graph. Avoid an
+            # extra image pass unless registration was lost for several segments.
+            if not any(b - a == 3 for a, b in zip(missing, missing[3:])):
+                recovery["nadir_info"] = {"reason": "short_gaps"}
+                return None, recovery["nadir_info"]
+            import cv2
+            from .nadir_recovery import recover_nadir
+
+            print("[CalibratedMap] Checking nadir image motion against the DOM", flush=True)
+            # Small keyframes are faster without a large OpenCV thread pool.
+            threads = cv2.getNumThreads()
+            try:
+                cv2.setNumThreads(1)
+                track, info = recover_nadir(image_paths, frame_ids, data.rotation, intrinsic, maps)
+            finally:
+                cv2.setNumThreads(threads)
+            recovery.update(nadir_track=track, nadir_info=info)
+            return track, info
+
+        try:
+            trajectory_before, trajectory_after_pgo, trajectory, report = reconstruct_airzoo(
+                chain, frame_ids, np.zeros(3), pgo_cfg, output_dir,
+                calibrated_map=args.calibrated_map, refine_focal=args.refine_focal,
+                run_pgo=not args.no_post_pgo, vertical_scale=args.vertical_scale_propagation,
+                allow_partial=allow_partial,
+                recover=recover if allow_partial and getattr(args, "nadir_recovery", True) else None)
+        finally:
+            # Preserve raw observations for replay even if the solver fails.
+            if args.save_pgo_bundle:
+                from geoxel.postprocess_io import save_pgo_bundle
+                save_pgo_bundle(output_dir / "pgo_bundle.npz", chain, {
+                    "num_frames": len(rows), "origin_enu": [0.0, 0.0, 0.0],
+                    "frame_ids": frame_ids, "calibrated_map": args.calibrated_map,
+                    "refine_focal": args.refine_focal, "run_pgo": not args.no_post_pgo,
+                    "vertical_scale_propagation": args.vertical_scale_propagation,
+                    "fallback_count": chain.fallback_count,
+                    "pgo_config": asdict(pgo_cfg), "geo_v3_config": asdict(cfg),
+                    "origin_lon_lat_alt": list(origin), "variant": data.variant, **recovery,
+                })
+                print(f"[PGOReplay] saved: {output_dir / 'pgo_bundle.npz'}", flush=True)
     finally:
         maps.geo_elev.close()
 

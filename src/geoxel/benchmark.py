@@ -59,6 +59,9 @@ def parse_args(argv):
                    help="refine poses and depths from map correspondences")
     p.add_argument("--refine-focal", action=argparse.BooleanOptionalAction, default=True,
                    help="estimate a shared focal factor from the initial pose")
+    if dataset == "syncity-6":
+        p.add_argument("--nadir-recovery", action=argparse.BooleanOptionalAction, default=True,
+                       help="use image motion and DOM correlation during extended map outages")
     p.add_argument("--no-post-pgo", action="store_true")
     p.add_argument("--save-pgo-bundle", action="store_true", help="save sparse inputs for CPU replay")
     p.add_argument("--export-calibrated-depth", action="store_true", help="save dense metric depth")
@@ -151,7 +154,10 @@ def write_summary(output, dataset, results):
     temp.replace(output / "summary.json")
     fields = ["sequence", "status", "num_frames", *METRICS, "last_frame_xy_err_m",
               "segments", "fallback_count", "calibration_applied", "calibration_reason",
-              "pgo_success", "error"]
+              "calibration_fully_applied", "calibration_supported_segments",
+              "calibration_total_segments", "calibration_unsupported_segments",
+              "calibration_observed_frames", "calibration_rejected_frames",
+              "camera_recovered_segments", "pgo_success", "error"]
     temp = output / "summary.csv.tmp"
     with temp.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -236,11 +242,21 @@ def main(argv=None):
             if metrics["alignment_protocol"] != PROTOCOL or not all(math.isfinite(metrics[k]) for k in METRICS):
                 raise ValueError("Missing finite first-pose translation-only metrics")
             calibration = metadata.get("calibrated_map") or {}
+            rejected = calibration.get("rejected") or {}
+            unsupported = calibration.get("unsupported_segments") or []
             entry.update(status="complete", **{k: metrics[k] for k in METRICS},
                          last_frame_xy_err_m=metrics["last_frame_xy_err_m"],
                          segments=metadata["segments"], fallback_count=metadata["fallback_count"],
                          calibration_applied=calibration.get("applied"),
                          calibration_reason=calibration.get("reason"),
+                         calibration_fully_applied=calibration.get("fully_applied"),
+                         calibration_supported_segments=calibration.get("calibrated_segments"),
+                         calibration_total_segments=calibration.get("total_segments"),
+                         calibration_unsupported_segments=len(unsupported) if calibration else None,
+                         calibration_observed_frames=calibration.get("observed_frames"),
+                         calibration_rejected_frames=sum(rejected.values()) if calibration else None,
+                         camera_recovered_segments=(len(calibration.get("recovered_segments", []))
+                                                    if calibration else None),
                          pgo_success=(metadata.get("pgo_stats") or {}).get("solve_success"))
             print(f"[RESULT] {name} | {format_metrics(metrics)}")
         except Exception as exc:
